@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+# scan results describe the weak points of a network: never commit them
+recon/
+recon_*/
+*.gnmap
+*.nmap
