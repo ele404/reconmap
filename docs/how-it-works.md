@@ -61,7 +61,8 @@ Banners, product names, script output and DNS names are chosen by the machine be
 | Where it ends up | Protection |
 |---|---|
 | A command line in `next-steps.md` | `shlex.quote()`, and whitespace/newlines collapsed |
-| A Markdown table cell | `|` and newlines escaped |
+| A Markdown table cell | `\|`, newlines and link/image/HTML syntax escaped |
+| The terminal (and every text file) | Control characters made visible (`\x1b` instead of a raw ESC), so an ANSI sequence in a banner or DNS record cannot clear the screen, retitle the window or hide lines |
 | A Markdown code block | Triple backticks replaced, length limited |
 | A comment line | Characters outside `A-Za-z0-9_./-` replaced |
 | The suggested `/etc/hosts` file | Only valid hostnames and valid IPs |

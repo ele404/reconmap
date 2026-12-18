@@ -142,5 +142,42 @@ class DnsCliTests(unittest.TestCase):
         self.assertIn("too many addresses", err)
 
 
+def unwritable_path(folder, name):
+    """Un percorso dentro un FILE: nemmeno root puo' crearlo (NotADirectoryError)."""
+    blocker = os.path.join(folder, "blocker")
+    with open(blocker, "w") as handle:
+        handle.write("x")
+    return os.path.join(blocker, name)
+
+
+class OutputErrorTests(unittest.TestCase):
+    def test_unwritable_output_folder(self):
+        fake = FakeNmap()
+        with tempfile.TemporaryDirectory() as folder, mock.patch("reconmap.shutil.which", return_value="/usr/bin/nmap"):
+            code, _out, err = run_main(["scan", "10.0.0.0/29", "-o", unwritable_path(folder, "recon")], runner=fake)
+        self.assertEqual(code, 2)
+        self.assertIn("Error:", err)
+        self.assertNotIn("Traceback", err)
+
+
+class TerminalInjectionTests(unittest.TestCase):
+    def test_dns_records_with_control_characters(self):
+        zone = dict(ZONE)
+        zone[("lab.test", "TXT")] = ["v=spf1 \x1b[2J\x1b]0;PWNED\x07 -all"]
+        with FakeDnsServer(zone) as server, tempfile.TemporaryDirectory() as folder:
+            code, out, _err = run_main(["dns", "lab.test", "--dns-server", "127.0.0.1",
+                                        "--dns-port", str(server.port), "--timeout", "1", "-o", folder])
+        self.assertEqual(code, 0)
+        self.assertIn("v=spf1", out)
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x07", out)
+
+    def test_markdown_helpers(self):
+        self.assertNotIn("\x1b", rm.md_cell("a\x1b[2Jb"))
+        self.assertNotRegex(rm.md_cell("Apache [x](http://evil.example)"), r"(?<!\\)\]\(")      # niente "](" non neutralizzato
+        self.assertNotIn("\x1b", rm.fence_safe("line1\n\x1b[2Jline2"))
+        self.assertIn("\n", rm.fence_safe("line1\nline2"))      # gli a capo restano nei blocchi
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -822,7 +822,7 @@ def scan_host(address, outdir, options, runner):
 def describe_host(host):
     """Riga di riepilogo per il terminale."""
     ports = ", ".join(f"{p.number}/{p.service or '?'}" for p in host.open_ports())
-    return f"{host.address:<16} {len(host.open_ports())} open: {ports or '-'}"
+    return term_safe(f"{host.address:<16} {len(host.open_ports())} open: {ports or '-'}")
 
 
 def scan_targets(targets, outdir, options, runner=run_command, log=print):
@@ -854,7 +854,7 @@ def scan_targets(targets, outdir, options, runner=run_command, log=print):
                 host = future.result()
             except ReconError as exc:
                 errors.append(f"{address}: {exc}")
-                log(f"[-] {address}: {exc}")
+                log(f"[-] {address}: {term_safe(exc)}")
                 continue
             host.hostnames = host.hostnames or known_names.get(address, [])
             hosts.append(host)
@@ -976,14 +976,33 @@ def commands_for_port(host, port):
 # Banner e output degli script arrivano dai sistemi scansionati, quindi NON sono
 # fidati: nelle tabelle si fa l'escape, nei blocchi di codice si neutralizzano i ```.
 
+def term_safe(text, keep_newlines=False):
+    """
+    Testo arrivato dal bersaglio, reso innocuo per il terminale e per i file di testo.
+    I caratteri di controllo diventano visibili (ESC -> \\x1b): una sequenza ANSI in un
+    banner potrebbe cancellare lo schermo, cambiare il titolo della finestra o nascondere
+    righe dell'output, e un "a capo" potrebbe falsificare una riga.
+    """
+    out = []
+    for ch in str(text):
+        if ch.isprintable() or (keep_newlines and ch in "\n\t"):
+            out.append(ch)
+        else:
+            code = ord(ch)
+            out.append(f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}")
+    return "".join(out)
+
+
 def md_cell(text):
     """Testo sicuro per una cella di tabella Markdown."""
-    return str(text).replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
+    text = term_safe(str(text).replace("\r", " ").replace("\n", " "))
+    # | spezzerebbe la tabella; [ ] ! < > ` * _ potrebbero creare link, immagini o HTML
+    return re.sub(r"([\\`*_\[\]<>!|])", r"\\\1", text).strip()
 
 
 def fence_safe(text, limit=600):
     """Testo sicuro dentro un blocco di codice: niente ``` e lunghezza limitata."""
-    text = str(text).replace("```", "'''")
+    text = term_safe(text, keep_newlines=True).replace("```", "'''")
     return text if len(text) <= limit else text[:limit] + "\n[...truncated]"
 
 
@@ -1088,29 +1107,29 @@ def print_dns_result(result):
     print(f"\nDomain {result['domain']} (server {result['server']})")
     for rtype, values in result["records"].items():
         for value in values:
-            print(f"  {rtype:<5} {value}")
+            print(f"  {rtype:<5} {term_safe(value)}")
     for transfer in result["zone_transfers"]:
-        where = f"{transfer['nameserver']} ({transfer['address']})"
+        where = term_safe(f"{transfer['nameserver']} ({transfer['address']})")
         if transfer["ok"]:
             print(f"\n[+] ZONE TRANSFER ALLOWED by {where}: {len(transfer['records'])} records")
             for record in transfer["records"]:
-                print(f"    {record['name']:<35} {record['rtype']:<6} {record['data']}")
+                print(f"    {term_safe(record['name']):<35} {term_safe(record['rtype']):<6} {term_safe(record['data'])}")
         else:
-            print(f"[-] zone transfer from {where}: {transfer['error']}")
+            print(f"[-] zone transfer from {where}: {term_safe(transfer['error'])}")
     if result["wildcard"]:
         print(f"\n[!] Wildcard DNS detected ({', '.join(result['wildcard'])}): results with that IP were ignored")
     passive = result.get("passive")
     if passive:
         if passive["error"]:
-            print(f"\n[-] crt.sh: {passive['error']}")
+            print(f"\n[-] crt.sh: {term_safe(passive['error'])}")
         else:
             print(f"\n[*] crt.sh: {len(passive['names'])} name(s) in certificate logs "
                   "(the ones that resolve are listed below)")
     print(f"\nSubdomains found: {len(result['subdomains'])}")
     for name, ips in sorted(result["subdomains"].items()):
-        print(f"  {name:<40} {', '.join(ips)}")
+        print(f"  {term_safe(name):<40} {term_safe(', '.join(ips))}")
     for error in result["errors"]:
-        print(f"[!] {error}")
+        print(f"[!] {term_safe(error)}")
 
 
 # ===========================================================================
@@ -1268,7 +1287,7 @@ def cmd_ptr(args):
     print(f"[*] Reverse DNS sweep of {network} using {server}")
     found = ptr_sweep(network, server, args.dns_port, args.threads, args.timeout, args.max_hosts)
     for address in sorted(found, key=ip_sort_key):
-        print(f"  {address:<16} {', '.join(found[address])}")
+        print(f"  {address:<16} {term_safe(', '.join(found[address]))}")
     print(f"\n{len(found)} name(s) found")
 
     os.makedirs(args.output, exist_ok=True)
@@ -1292,6 +1311,9 @@ def main(argv=None, runner=run_command):
             return cmd_dns(args)
         return cmd_ptr(args)
     except ReconError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:              # es. cartella di output non scrivibile
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

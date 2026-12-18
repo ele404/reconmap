@@ -14,11 +14,14 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Immagini Docker ufficiali di Python: restano disponibili anche per le versioni fuori
+    # supporto, mentre setup-python non ha piu' la 3.9 per Ubuntu 26.04 (ubuntu-latest).
     container: python:${{ matrix.python-version }}-slim
     strategy:
       fail-fast: false
       matrix:
-        # 3.9 e' fuori supporto da ottobre 2025, ma le macchine dei lab sono spesso vecchie
+        # 3.9 e' fuori supporto da ottobre 2025, ma le macchine dei lab sono spesso vecchie:
+        # la teniamo per essere sicuri che i tool girino anche li'
         python-version: ["3.9", "3.13"]
     steps:
       - uses: actions/checkout@v5
@@ -38,10 +41,16 @@ jobs:
 
   secrets:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # sulle PR gitleaks-action legge l'elenco dei commit via API
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # niente commenti sulle PR (servirebbe il permesso di scrittura): il risultato
+          # resta nel log e nel job rosso
+          GITLEAKS_ENABLE_COMMENTS: "false"
