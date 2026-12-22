@@ -159,7 +159,7 @@ python3 -m unittest -v
 
 The tests need no network and no nmap. nmap is replaced by a fake that writes sample XML files, and the DNS client talks to a fake DNS server running on localhost. Some DNS tests use packets built by hand, byte by byte, outside the project code, so a parser bug cannot hide behind code that writes and reads packets the same wrong way. crt.sh is replaced by canned answers. The sample XML follows nmap's documented format, so it is worth running the tool against a real lab machine as well.
 
-CI runs the tests on Python 3.9 and 3.12 (see `.github/workflows/ci.yml`).
+CI runs the tests on Python 3.9 and 3.13 (see `.github/workflows/ci.yml`), the oldest supported version and a recent one. The versions in between should work but are not tested there. Python 3.9 is out of support since October 2025: it stays because lab machines are often old.
 
 ## Limitations
 
