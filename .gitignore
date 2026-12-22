@@ -1,8 +1,27 @@
+# Scan results describe the weak points of a network: never commit them.
+# With -o the folder can have any name, but the files reconmap and nmap write always have the same ones.
+summary.md
+summary.json
+next-steps.md
+hosts.txt
+etc_hosts_suggested.txt
+dns_*.json
+dns_hosts_suggested.txt
+ptr.json
+ptr_hosts_suggested.txt
+discovery.xml
+ports.xml
+services.xml
+# ...except test fixtures and documentation that happen to have the same name
+!/tests/**
+!/docs/**
+
+recon/
+recon_*/
+.reconmap-*/
+*.gnmap
+*.nmap
+
 __pycache__/
 *.pyc
 .venv/
-# scan results describe the weak points of a network: never commit them
-recon/
-recon_*/
-*.gnmap
-*.nmap

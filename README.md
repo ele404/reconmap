@@ -139,6 +139,7 @@ Subdomains found: 3
 - Banners and script output come from the scanned machines and are not trusted. In `next-steps.md` they are shell-quoted, and in the Markdown they are escaped, so a malicious banner cannot become a command when you copy and paste it.
 - Hostnames from DNS and nmap are checked before they are written to the suggested `/etc/hosts` file.
 - The suggested commands are only suggestions. Read them before you run them.
+- Results describe the weak points of a network, so keep them out of Git: the safest choice is an output folder outside this checkout, for example `-o ~/labs/acme`. The `.gitignore` covers the files reconmap and nmap write, in any folder except `tests/` and `docs/`, but it is only a safety net. It does not cover files you rename, files added with `git add -f`, or files that are already tracked.
 
 ## Using it in a lab
 

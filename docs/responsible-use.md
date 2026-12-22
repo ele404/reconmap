@@ -30,5 +30,5 @@ These are guard rails. They can be switched off with a flag, and a private addre
 - Write down the scope before you start: which addresses, which dates, which actions are allowed.
 - Start gentle (`--top-ports`, a lower `--min-rate`, `--parallel 1`) on anything that is not a throw-away lab.
 - Do not run the password-guessing suggestions (such as `hydra`) unless brute-forcing is explicitly allowed.
-- Keep the output folders private. They describe the weak points of a network.
+- Keep the output folders private. They describe the weak points of a network. Save them outside any Git checkout (`-o ~/labs/acme`).
 - Delete scan results when the exercise or engagement is over, if the rules say so.
