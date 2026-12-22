@@ -6,6 +6,7 @@ non c'e' e vengono saltati: in CI li esegue il job "lint".
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -86,6 +87,17 @@ class GitignoreTests(unittest.TestCase):
         cache.mkdir(parents=True)
         (cache / "x.cpython-313.pyc").write_bytes(b"x")
         self.assertEqual(self.committable(), set())
+
+
+class ContinuousIntegrationTests(unittest.TestCase):
+    def test_readme_lists_the_versions_tested_in_ci(self):
+        # RM-02
+        matrix = re.search(r"python-version: \[(.+)\]", (ROOT / ".github/workflows/ci.yml").read_text("utf-8"))
+        tested = re.findall(r"\d+\.\d+", matrix.group(1))
+        readme = (ROOT / "README.md").read_text("utf-8")
+        sentence = re.search(r"CI runs the tests on Python (.+?) \(", readme)
+        self.assertEqual(re.findall(r"\d+\.\d+", sentence.group(1)), tested)
+        self.assertIn(f"Python {tested[0]} or newer", readme)
 
 
 if __name__ == "__main__":
