@@ -18,6 +18,7 @@ from tests.test_cli import run_main
 from tests.test_nmap import FakeNmap
 
 ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
 
 
 @unittest.skipUnless(shutil.which("git"), "git is not installed")
@@ -98,6 +99,25 @@ class ContinuousIntegrationTests(unittest.TestCase):
         sentence = re.search(r"CI runs the tests on Python (.+?) \(", readme)
         self.assertEqual(re.findall(r"\d+\.\d+", sentence.group(1)), tested)
         self.assertIn(f"Python {tested[0]} or newer", readme)
+
+    def test_actions_are_pinned_to_a_commit(self):
+        # RM-04: un tag si puo' spostare su un altro commit, uno SHA no
+        self.assertTrue(WORKFLOWS)
+        for workflow in WORKFLOWS:
+            uses = re.findall(r"uses:\s*(.+)", workflow.read_text("utf-8"))
+            for line in uses:
+                with self.subTest(workflow=workflow.name, uses=line):
+                    self.assertRegex(line, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+
+    def test_ci_tools_have_an_exact_version(self):
+        # RM-04
+        for workflow in WORKFLOWS:
+            for line in re.findall(r"pip install (.+)", workflow.read_text("utf-8")):
+                with self.subTest(workflow=workflow.name, install=line):
+                    self.assertRegex(line, r"^-r \.github/[\w-]+\.txt$")
+                    requirements = (ROOT / line[3:].strip()).read_text("utf-8").splitlines()
+                    for requirement in [r for r in requirements if r and not r.startswith("#")]:
+                        self.assertRegex(requirement, r"^[\w-]+==\d+(\.\d+)+$")
 
 
 if __name__ == "__main__":

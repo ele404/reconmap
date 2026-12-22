@@ -1,0 +1,2 @@
+# Strumenti usati solo dalla CI: reconmap non ha dipendenze.
+ruff==0.17.8
