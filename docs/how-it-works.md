@@ -54,6 +54,17 @@ Two trade-offs: the domain name is sent to a third party, and private lab domain
 
 `service_key()` maps a port to a category, first by the service name nmap detected and then by port number. `COMMANDS` holds command templates per category. Anything with a product and version also gets a `searchsploit` line.
 
+## Saving the reports
+
+`write_scan_outputs()`, `write_dns_outputs()` and `write_ptr_outputs()` build every file in memory, then hand them to `save_reports()` as a `{name: bytes}` map, where `None` means "this file must not exist". `save_reports()`:
+
+1. checks every destination: only known report names, and only regular, writable files can be replaced
+2. writes the new files and copies the current ones into a private temporary folder inside the output folder
+3. moves the new files into place with `os.replace()`
+4. on any error, or Ctrl+C, puts the copies back
+
+Each replacement is atomic, the whole set is not. `restore_reports()` finds out what was already replaced by looking at the disk instead of keeping a list, so a Ctrl+C that lands right after a replacement is not missed.
+
 ## Data from the target is untrusted
 
 Banners, product names, script output and DNS names are chosen by the machine being scanned. The tool treats them as hostile:
@@ -75,5 +86,5 @@ There are tests for each of these, for example a banner like `Evil; rm -rf / $(i
 | Code | Meaning |
 |---|---|
 | 0 | Finished (individual hosts may still have failed, the output says so) |
-| 2 | Usage error, refused target, missing nmap, network error |
+| 2 | Usage error, refused target, missing nmap, network error, reports not saved |
 | 130 | Interrupted with Ctrl+C. Raw nmap files already written are kept |
