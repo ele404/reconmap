@@ -27,6 +27,7 @@ Richiede nmap (gia' presente su Kali) solo per il comando "scan".
 """
 
 import argparse
+import contextlib
 import ipaddress
 import json
 import os
@@ -35,9 +36,11 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -1084,22 +1087,187 @@ def render_hosts_file(pairs):
     return "\n".join(f"{ip} {' '.join(names)}" for ip, names in sorted(by_ip.items(), key=lambda i: ip_sort_key(i[0])))
 
 
+# --- Salvataggio -----------------------------------------------------------
+# I file di un'operazione (scan, dns o ptr) si salvano insieme: prima si prepara tutto in
+# memoria e in una cartella temporanea, poi si sostituiscono i file. Se qualcosa va storto
+# si rimettono quelli di prima, cosi' nella cartella non resta mai un misto di due esecuzioni.
+
+# Gli unici nomi che reconmap scrive come report. Tutto il resto (percorsi, "..") e' un errore.
+REPORT_NAME_RE = re.compile(
+    r"summary\.(md|json)|next-steps\.md|hosts\.txt|ptr\.json|dns_[A-Za-z0-9._-]+\.json"
+    r"|(etc|dns|ptr)_hosts_suggested\.txt")
+
+
+def error_reason(exc):
+    """Causa di un errore in poche parole, senza i percorsi dei file temporanei."""
+    return getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
+
+
+@contextlib.contextmanager
+def saving(path):
+    """Un errore del filesystem diventa un messaggio con il nome del report e la causa."""
+    try:
+        yield
+    except OSError as exc:
+        raise ReconError(f"cannot save {path}: {error_reason(exc)}") from exc
+
+
+def report_exists(path):
+    """True se c'e' un report da sostituire, False se manca. Rifiuta cartelle, link e file protetti."""
+    try:
+        mode = os.lstat(path).st_mode                    # lstat: un link non va seguito
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise ReconError(f"cannot save {path}: not a regular file (directory or symbolic link?)")
+    if not os.access(path, os.W_OK):                     # os.replace lo sostituirebbe lo stesso
+        raise ReconError(f"cannot save {path}: the existing file is read-only")
+    return True
+
+
+def copy_owner_and_mode(source, target):
+    """
+    Il file nuovo prende permessi e proprietario di quello vecchio: dopo un "sudo ... --os"
+    i report restano dell'utente. Senza root il proprietario non si puo' cambiare, e va bene cosi'.
+    """
+    info = os.stat(source)
+    if hasattr(os, "chown"):                             # non c'e' su Windows
+        with contextlib.suppress(OSError):
+            os.chown(target, info.st_uid, info.st_gid)
+    os.chmod(target, stat.S_IMODE(info.st_mode))
+
+
+def restore_reports(outdir, new_dir, old_dir, files, existing):
+    """Annulla una pubblicazione interrotta. Restituisce gli errori ([] se e' tutto come prima)."""
+    failures = []
+    for name in reversed(list(files)):
+        target = os.path.join(outdir, name)
+        # Cosa e' gia' stato fatto si legge dal disco: con un elenco delle operazioni riuscite, un
+        # Ctrl+C arrivato subito dopo os.replace farebbe dimenticare l'ultima.
+        pending = target if files[name] is None else os.path.join(new_dir, name)
+        if os.path.lexists(pending):
+            continue
+        try:
+            if name in existing:
+                os.replace(os.path.join(old_dir, name), target)
+            else:
+                os.remove(target)
+        except (OSError, KeyboardInterrupt) as exc:
+            failures.append(f"{name}: {error_reason(exc)}")
+    return failures
+
+
+def save_reports(outdir, files):
+    """
+    Salva insieme i file di un'operazione: o ci sono tutti quelli nuovi, o restano quelli di prima.
+
+    files e' {nome: bytes}; None al posto dei bytes indica un allegato che non deve piu' esserci.
+    I file non nominati non si toccano. Si suppone che un solo processo scriva nella cartella.
+
+    Ogni sostituzione e' atomica, l'insieme no: il ripristino copre gli errori e Ctrl+C, non uno
+    spegnimento improvviso a meta'.
+    """
+    for name in files:
+        if not REPORT_NAME_RE.fullmatch(name):
+            raise ReconError(f"unexpected report name: {name!r}")
+
+    with saving(outdir):
+        os.makedirs(outdir, exist_ok=True)
+    existing = set()
+    for name in files:                                   # tutti i controlli prima di toccare qualcosa
+        path = os.path.join(outdir, name)
+        with saving(path):
+            if report_exists(path):
+                existing.add(name)
+    files = {name: content for name, content in files.items() if content is not None or name in existing}
+
+    with saving(outdir):
+        work_dir = tempfile.mkdtemp(prefix=".reconmap-", dir=outdir)    # stesso filesystem, solo per noi
+    new_dir, old_dir = os.path.join(work_dir, "new"), os.path.join(work_dir, "old")
+    keep_copies = False
+    try:
+        with saving(outdir):
+            os.mkdir(new_dir)
+            os.mkdir(old_dir)
+        for name, content in files.items():
+            target, new, old = (os.path.join(folder, name) for folder in (outdir, new_dir, old_dir))
+            with saving(target):
+                if content is not None:
+                    with open(new, "wb") as handle:
+                        handle.write(content)
+                if name in existing:
+                    shutil.copy2(target, old)
+                    copy_owner_and_mode(target, old)
+                    if content is not None:
+                        copy_owner_and_mode(target, new)
+        try:
+            for name, content in files.items():
+                target = os.path.join(outdir, name)
+                with saving(target):
+                    if content is None:
+                        os.remove(target)
+                    else:
+                        os.replace(os.path.join(new_dir, name), target)
+        except BaseException as exc:                     # anche Ctrl+C
+            keep_copies = True                           # le copie si buttano solo a ripristino riuscito
+            failures = restore_reports(outdir, new_dir, old_dir, files, existing)
+            if failures:
+                raise ReconError(f"{error_reason(exc)}. The previous reports could not be restored "
+                                 f"({'; '.join(failures)}): their copies are in {old_dir}") from exc
+            keep_copies = False
+            raise
+    finally:
+        if not keep_copies:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def text_bytes(text):
+    """Testo di un report in UTF-8, con l'a capo finale."""
+    return (text if text.endswith("\n") else text + "\n").encode("utf-8")
+
+
+def json_bytes(name, data, ensure_ascii=False):
+    try:
+        return json.dumps(data, indent=2, ensure_ascii=ensure_ascii).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ReconError(f"cannot save {name}: {exc}") from exc
+
+
+def suggested_hosts_bytes(pairs):
+    """Allegato in formato /etc/hosts, oppure None (= nessun file) se non resta nessun nome valido."""
+    text = render_hosts_file(pairs)
+    return text_bytes(text) if text.strip() else None
+
+
 def write_scan_outputs(outdir, hosts, generated):
-    """Scrive summary.md, next-steps.md, summary.json, hosts.txt e (se serve) etc_hosts_suggested.txt."""
-    os.makedirs(outdir, exist_ok=True)
+    """Salva summary.md, next-steps.md, summary.json, hosts.txt e (se serve) etc_hosts_suggested.txt."""
+    summary = {"generated": generated, "hosts": [asdict(h) for h in hosts]}
+    save_reports(outdir, {
+        "summary.md": text_bytes(render_summary(hosts, generated)),
+        "next-steps.md": text_bytes(render_next_steps(hosts)),
+        "summary.json": json_bytes("summary.json", summary) + b"\n",
+        "hosts.txt": "".join(f"{h.address}\n" for h in hosts).encode("utf-8"),    # zero host = zero byte
+        "etc_hosts_suggested.txt": suggested_hosts_bytes(
+            [(h.address, name) for h in hosts for name in h.hostnames]),
+    })
 
-    def write(name, content):
-        with open(os.path.join(outdir, name), "w", encoding="utf-8") as handle:
-            handle.write(content if content.endswith("\n") else content + "\n")
 
-    write("summary.md", render_summary(hosts, generated))
-    write("next-steps.md", render_next_steps(hosts))
-    write("summary.json", json.dumps({"generated": generated, "hosts": [asdict(h) for h in hosts]},
-                                     indent=2, ensure_ascii=False))
-    write("hosts.txt", "\n".join(h.address for h in hosts))
-    pairs = [(h.address, name) for h in hosts for name in h.hostnames]
-    if pairs:
-        write("etc_hosts_suggested.txt", render_hosts_file(pairs))
+def write_dns_outputs(outdir, result):
+    """Salva dns_<dominio>.json e (se serve) dns_hosts_suggested.txt. I JSON degli altri domini restano."""
+    name = f"dns_{safe_name(result['domain'])}.json"
+    save_reports(outdir, {
+        name: json_bytes(name, result),
+        "dns_hosts_suggested.txt": suggested_hosts_bytes(collect_dns_hosts(result)),
+    })
+
+
+def write_ptr_outputs(outdir, found):
+    """Salva ptr.json e (se serve) ptr_hosts_suggested.txt."""
+    save_reports(outdir, {
+        "ptr.json": json_bytes("ptr.json", found, ensure_ascii=True),
+        "ptr_hosts_suggested.txt": suggested_hosts_bytes(
+            [(ip, name) for ip, names in found.items() for name in names]),
+    })
 
 
 def print_dns_result(result):
@@ -1265,13 +1433,7 @@ def cmd_dns(args):
         result["passive"] = passive
     print_dns_result(result)
 
-    os.makedirs(args.output, exist_ok=True)
-    with open(os.path.join(args.output, f"dns_{safe_name(domain)}.json"), "w", encoding="utf-8") as handle:
-        json.dump(result, handle, indent=2, ensure_ascii=False)
-    hosts_text = render_hosts_file(collect_dns_hosts(result))
-    if hosts_text:
-        with open(os.path.join(args.output, "dns_hosts_suggested.txt"), "w", encoding="utf-8") as handle:
-            handle.write(hosts_text + "\n")
+    write_dns_outputs(args.output, result)
     print(f"\n[*] Results saved in {args.output}/")
     return 0
 
@@ -1290,13 +1452,7 @@ def cmd_ptr(args):
         print(f"  {address:<16} {term_safe(', '.join(found[address]))}")
     print(f"\n{len(found)} name(s) found")
 
-    os.makedirs(args.output, exist_ok=True)
-    with open(os.path.join(args.output, "ptr.json"), "w", encoding="utf-8") as handle:
-        json.dump(found, handle, indent=2)
-    hosts_text = render_hosts_file([(ip, name) for ip, names in found.items() for name in names])
-    if hosts_text:
-        with open(os.path.join(args.output, "ptr_hosts_suggested.txt"), "w", encoding="utf-8") as handle:
-            handle.write(hosts_text + "\n")
+    write_ptr_outputs(args.output, found)
     return 0
 
 
