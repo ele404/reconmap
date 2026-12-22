@@ -80,6 +80,7 @@ python3 reconmap.py ptr 10.10.10.0/24 --dns-server 10.10.10.2
 - A `*_hosts_suggested.txt` file left by an earlier run is removed when the new run finds no valid names, so it never describes old results. `dns_hosts_suggested.txt` has a fixed name: it always refers to the last `dns` run saved in that folder, whatever the domain.
 - The files of a run are saved together. If one cannot be written (disk full, a folder or a symbolic link in its place, a read-only file, Ctrl+C), the previous ones are put back, the error names the file and the exit code is not 0.
 - If putting them back fails too, the error message gives the path of a `.reconmap-*/old` folder with the copies of the previous files. Copy them back by hand, then delete the `.reconmap-*` folder.
+- If the temporary `.reconmap-*` folder cannot be deleted at the end, a warning on stderr gives its path and the reason. The reports and the exit code are not affected, but the folder may contain copies of the reports (readable only by you): delete it by hand.
 - This does not cover a power cut or a `kill -9` in the middle of saving, or two reconmap processes writing to the same folder at the same time. Use one folder per process.
 
 ## Example

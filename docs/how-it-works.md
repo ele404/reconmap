@@ -62,6 +62,7 @@ Two trade-offs: the domain name is sent to a third party, and private lab domain
 2. writes the new files and copies the current ones into a private temporary folder inside the output folder
 3. moves the new files into place with `os.replace()`
 4. on any error, or Ctrl+C, puts the copies back
+5. deletes the temporary folder, unless step 4 failed and the copies are still needed. If it cannot be deleted, `remove_work_dir()` prints a warning and nothing else changes
 
 Each replacement is atomic, the whole set is not. `restore_reports()` finds out what was already replaced by looking at the disk instead of keeping a list, so a Ctrl+C that lands right after a replacement is not missed.
 

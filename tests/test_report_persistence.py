@@ -5,8 +5,12 @@ Tutto offline: dati inventati, cartelle temporanee, nessuna scansione. Le funzio
 salvataggio sono quelle vere; i mock servono solo a provocare errori del filesystem.
 """
 
+import contextlib
+import errno
+import io
 import json
 import os
+import shutil
 import stat
 import tempfile
 import unittest
@@ -210,6 +214,149 @@ class AllOrNothingTests(TempFolderTestCase):
             with self.subTest(name=name), self.assertRaises(rm.ReconError):
                 rm.save_reports(str(self.folder), {"hosts.txt": b"", name: b"x"})
         self.assertEqual(snapshot(self.base), {"recon": "dir"})
+
+
+class CleanupTests(TempFolderTestCase):
+    """BUG-005: se la cartella temporanea non si cancella si avvisa, ma l'esito del salvataggio non cambia."""
+
+    WARNING = "could not delete the temporary folder"
+
+    def setUp(self):
+        super().setUp()
+        save_scan(self.folder, "192.0.2.1", ["old.test"])
+        self.before = snapshot(self.folder)
+
+    def save(self, folder=None):
+        """Salva il report B e restituisce quello che e' finito su stderr."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            save_scan(folder or self.folder, "192.0.2.2")
+        return err.getvalue()
+
+    def split(self):
+        """(file dei report, file rimasti nelle cartelle temporanee)."""
+        files = snapshot(self.folder)
+        left = {name: data for name, data in files.items() if name.startswith(".reconmap-")}
+        return {name: data for name, data in files.items() if name not in left}, left
+
+    def assert_new_reports(self):
+        reports, _left = self.split()
+        self.assertEqual(set(reports), SCAN_FILES)
+        self.assertEqual(reports["hosts.txt"], b"192.0.2.2\n")
+        self.assertNotIn(b"192.0.2.1", b"".join(reports.values()))
+
+    @staticmethod
+    def broken_unlink(name, error):
+        """shutil.rmtree resta quella vera: fallisce solo la cancellazione dei file con quel nome."""
+        real = os.unlink
+
+        def unlink(path, *args, **kwargs):
+            if os.path.basename(path) == name:
+                raise error
+            return real(path, *args, **kwargs)
+        return mock.patch("reconmap.os.unlink", unlink)
+
+    def test_successful_cleanup_is_silent(self):
+        self.assertEqual(self.save(), "")
+        self.assertEqual(self.split()[1], {})
+        self.assert_new_reports()
+
+    def test_cleanup_errors_are_reported_and_the_reports_are_kept(self):
+        for error in (PermissionError(errno.EACCES, "Permission denied"), OSError(errno.EBUSY, "Device busy")):
+            with self.subTest(error=type(error).__name__):
+                with self.broken_unlink("summary.json", error):
+                    warning = self.save()
+                self.assert_new_reports()
+                folder = next(self.folder.glob(".reconmap-*"))
+                self.assertEqual(warning.count(self.WARNING), 1)
+                self.assertIn(str(folder), warning)
+                self.assertIn(error.strerror, warning)
+                shutil.rmtree(folder)
+
+    def test_everything_else_is_still_deleted(self):
+        # Fermarsi al primo errore lascerebbe sul disco piu' copie dei report del necessario
+        with self.broken_unlink("summary.json", PermissionError(errno.EACCES, "Permission denied")):
+            self.save()
+        left = {name.split("/", 1)[1]: data for name, data in self.split()[1].items() if "/" in name}
+        self.assertEqual(left, {"old": "dir", "old/summary.json": self.before["summary.json"]})
+
+    def test_error_raised_by_rmtree_itself(self):
+        with mock.patch("reconmap.shutil.rmtree", side_effect=OSError(errno.EIO, "Input/output error")):
+            warning = self.save()
+        self.assertIn(self.WARNING, warning)
+        self.assertIn("Input/output error", warning)
+        self.assert_new_reports()
+
+    def test_folder_already_gone(self):
+        real = shutil.rmtree
+
+        def rmtree(path, **kwargs):
+            real(path)
+            return real(path, **kwargs)
+
+        with mock.patch("reconmap.shutil.rmtree", rmtree):
+            self.assertEqual(self.save(), "")
+        self.assertEqual(self.split()[1], {})
+        self.assert_new_reports()
+
+    def test_file_not_found_but_folder_still_there(self):
+        with mock.patch("reconmap.shutil.rmtree", side_effect=FileNotFoundError(errno.ENOENT, "No such file")):
+            self.assertIn(self.WARNING, self.save())
+        self.assert_new_reports()
+
+    def test_warning_is_safe_for_the_terminal(self):
+        folder = self.base / "lab\x1b[2J\nfake line"
+        folder.mkdir()
+        with mock.patch("reconmap.shutil.rmtree", side_effect=OSError(errno.EIO, "bad\x1b[2J\x07")):
+            warning = self.save(folder)
+        self.assertIn(self.WARNING, warning)
+        self.assertNotIn("\x1b", warning)
+        self.assertNotIn("\x07", warning)
+        self.assertEqual(warning.count("\n"), 1)                 # una riga sola: il percorso non ne crea altre
+
+    def test_original_error_is_not_masked(self):
+        for error, expected in [(OSError(errno.ENOSPC, "No space left on device"), rm.ReconError),
+                                (KeyboardInterrupt(), KeyboardInterrupt)]:
+            err = io.StringIO()
+            with self.subTest(error=type(error).__name__), contextlib.redirect_stderr(err), \
+                    mock.patch("reconmap.os.replace", FailAt(os.replace, {2}, error)), \
+                    self.broken_unlink("summary.json", PermissionError(errno.EACCES, "Permission denied")):
+                with self.assertRaises(expected) as context:
+                    save_scan(self.folder, "192.0.2.2")
+                self.assertNotIn("Permission denied", str(context.exception))
+                if expected is rm.ReconError:
+                    self.assertIn("No space left on device", str(context.exception))
+                self.assertEqual(self.split()[0], self.before)
+                self.assertIn(self.WARNING, err.getvalue())
+
+    def test_ctrl_c_during_cleanup_is_reported(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.broken_unlink("summary.json", KeyboardInterrupt()), \
+                self.assertRaises(KeyboardInterrupt):
+            save_scan(self.folder, "192.0.2.2")
+        self.assertIn(self.WARNING, err.getvalue())
+        self.assert_new_reports()
+
+    def test_backups_are_kept_when_the_restore_fails(self):
+        # Qui la cartella serve: non va cancellata, e nemmeno va consigliato di farlo
+        err = io.StringIO()
+        fail = FailAt(os.replace, {2, 3}, OSError(errno.EIO, "Input/output error"))
+        with contextlib.redirect_stderr(err), mock.patch("reconmap.os.replace", fail), \
+                self.assertRaises(rm.ReconError) as context:
+            save_scan(self.folder, "192.0.2.2")
+        old = next(self.folder.glob(".reconmap-*")) / "old"
+        self.assertEqual(snapshot(old), self.before)
+        self.assertIn(str(old), str(context.exception))
+        self.assertEqual(err.getvalue(), "")
+
+    def test_command_still_succeeds(self):
+        with mock.patch("reconmap.shutil.which", return_value="/usr/bin/nmap"), \
+                self.broken_unlink("summary.json", PermissionError(errno.EACCES, "Permission denied")):
+            code, out, err = run_main(["scan", "10.0.0.0/29", "-o", str(self.folder)], runner=FakeNmap())
+        self.assertEqual(code, 0)
+        self.assertIn("Results saved", out)
+        self.assertIn(self.WARNING, err)
+        self.assertNotIn("Error:", err)
 
 
 class FileAttributeTests(TempFolderTestCase):
