@@ -38,6 +38,8 @@ jobs:
       - run: pip install ruff
       - name: Lint (syntax errors and undefined names only)
         run: ruff check --select E9,F .
+      - name: Repository checks (they need git, which the slim images do not have)
+        run: python -m unittest -v tests.test_repository
 
   secrets:
     runs-on: ubuntu-latest
