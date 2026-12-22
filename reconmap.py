@@ -1157,6 +1157,29 @@ def restore_reports(outdir, new_dir, old_dir, files, existing):
     return failures
 
 
+def remove_work_dir(path):
+    """
+    Elimina la cartella temporanea. Se non ci riesce avvisa su stderr, senza sollevare errori: i report
+    sono gia' a posto (nuovi o ripristinati), quindi l'esito e l'eventuale errore originale non cambiano.
+    """
+    errors = []
+
+    def record(_function, _path, error):                 # e poi rmtree prosegue con gli altri file
+        errors.append(error if isinstance(error, BaseException) else error[1])
+
+    try:
+        # onerror e' deprecato da Python 3.12, onexc prima non esiste
+        shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": record})
+    except OSError as exc:
+        errors.append(exc)
+    finally:                                             # anche con Ctrl+C a meta' pulizia
+        errors = [e for e in errors if not isinstance(e, FileNotFoundError)]    # gia' cancellato: va bene
+        if errors or os.path.lexists(path):
+            reason = error_reason(errors[0]) if errors else "not completed"
+            print(f"[!] Warning: could not delete the temporary folder {term_safe(path)} ({term_safe(reason)}). "
+                  "It may contain copies of the reports: delete it by hand.", file=sys.stderr)
+
+
 def save_reports(outdir, files):
     """
     Salva insieme i file di un'operazione: o ci sono tutti quelli nuovi, o restano quelli di prima.
@@ -1218,7 +1241,7 @@ def save_reports(outdir, files):
             raise
     finally:
         if not keep_copies:
-            shutil.rmtree(work_dir, ignore_errors=True)
+            remove_work_dir(work_dir)
 
 
 def text_bytes(text):
